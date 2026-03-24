@@ -55,7 +55,9 @@ logger = logging.getLogger(__name__)
 
 _DEFAULT_CLOUD_URL = "https://api.headroomlabs.ai"
 _STATS_FILE = Path(os.environ.get("HEADROOM_STATS_FILE", "/data/headroom/stats.json"))
-_HEADROOM_KEY = "_headroom"  # key injected into data dict to bridge pre → post hooks
+# LiteLLM strips data["metadata"] before forwarding to upstream providers but
+# preserves it for callbacks — safe place to bridge pre → post hooks.
+_HEADROOM_KEY = "_headroom"  # stored under data["metadata"][_HEADROOM_KEY]
 
 
 class HeadroomCustomLogger(CustomLogger):
@@ -125,6 +127,27 @@ class HeadroomCustomLogger(CustomLogger):
         if call_type not in ("completion", "acompletion"):
             return data
 
+        # Anthropic: temperature MUST be 1 when extended thinking is enabled.
+        #
+        # Roo Code and other OpenAI-compatible clients send `reasoning_effort`
+        # (OpenAI parameter) rather than the Anthropic `thinking` dict. LiteLLM
+        # translates `reasoning_effort` → `thinking` internally AFTER our hook
+        # runs, so we check `reasoning_effort` here to catch it early.
+        # We also cover the native Anthropic `thinking` param and the
+        # extra_body SDK passthrough path for completeness.
+        orig_temp = data.get("temperature")
+        needs_temp_1 = (
+            data.get("reasoning_effort") is not None          # OpenAI / Roo Code path
+            or data.get("thinking") is not None               # direct Anthropic param
+            or (data.get("extra_body") or {}).get("thinking") is not None  # SDK passthrough
+        )
+        if needs_temp_1 and orig_temp != 1:
+            data["temperature"] = 1
+            logger.info(
+                "Headroom: forced temperature=1 for thinking/reasoning_effort (was %s)",
+                orig_temp,
+            )
+
         messages = data.get("messages", [])
         model = data.get("model", "")
 
@@ -157,19 +180,22 @@ class HeadroomCustomLogger(CustomLogger):
                     self._total_compressed_calls += 1
                     self._tokens_before_total += tokens_before
                     self._tokens_after_total += tokens_after
+    
+                    # WARNING level — visible in docker logs regardless of LiteLLM's
+                    # internal log suppression of INFO from third-party modules.
+                    logger.warning(
+                        "Headroom%s: %d→%d tokens (saved %d, %.0f%%) [total saved: %d]",
+                        " Cloud" if self._api_key else "",
+                        tokens_before,
+                        tokens_after,
+                        tokens_saved,
+                        ratio * 100,
+                        self._total_saved,
+                    )
 
-                logger.info(
-                    "Headroom%s: %d→%d tokens (saved %d, %.0f%%) [total saved: %d]",
-                    " Cloud" if self._api_key else "",
-                    tokens_before,
-                    tokens_after,
-                    tokens_saved,
-                    ratio * 100,
-                    self._total_saved,
-                )
-
-                # Store result so async_post_call_response_headers_hook can use it
-                data[_HEADROOM_KEY] = {
+                # Store result in data["metadata"] — LiteLLM strips metadata
+                # before forwarding to upstream, so Anthropic never sees it.
+                data.setdefault("metadata", {})[_HEADROOM_KEY] = {
                     "tokens_before": tokens_before,
                     "tokens_after": tokens_after,
                     "tokens_saved": tokens_saved,
@@ -200,7 +226,7 @@ class HeadroomCustomLogger(CustomLogger):
         Only adds headers when compression actually occurred on this request.
         Always adds X-Headroom-Total-Tokens-Saved (cumulative counter).
         """
-        headroom = data.get(_HEADROOM_KEY)
+        headroom = data.get("metadata", {}).get(_HEADROOM_KEY)
         headers: Dict[str, str] = {
             "X-Headroom-Total-Tokens-Saved": str(self._total_saved),
         }
