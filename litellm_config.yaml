@@ -1,0 +1,51 @@
+model_list:
+  # ── Anthropic (direct) ────────────────────────────────────────────────────────
+  - model_name: claude-sonnet
+    litellm_params:
+      model: anthropic/claude-sonnet-4-6
+      api_key: os.environ/ANTHROPIC_API_KEY
+
+  - model_name: claude-opus
+    litellm_params:
+      model: anthropic/claude-opus-4-6
+      api_key: os.environ/ANTHROPIC_API_KEY
+
+  # ── Google Gemini (direct — recommended over OpenRouter for Gemini) ──────────
+  - model_name: gemini-flash
+    litellm_params:
+      model: gemini/gemini-3-flash-preview
+      api_key: os.environ/GEMINI_API_KEY
+
+  - model_name: gemini-pro
+    litellm_params:
+      model: gemini/gemini-3.1-pro-preview
+      api_key: os.environ/GEMINI_API_KEY
+
+  # ── OpenRouter ───────────────────────────────────────────────────────────────
+  - model_name: openrouter-minimax
+    litellm_params:
+      model: openrouter/minimax/minimax-m2.7
+      api_key: os.environ/OPENROUTER_API_KEY
+
+  # ── Passthrough fallback (only activates when env vars are set) ──────────────
+  # lets you call arbitrary provider-native model strings without explicit aliases
+  - model_name: "*"
+    litellm_params:
+      model: "*"
+
+litellm_settings:
+  # ── Headroom context optimization ────────────────────────────────────────────
+  # LiteLLM loads callbacks via filesystem discovery (python_filename.ClassName).
+  # callbacks.py is a thin wrapper around headroom's HeadroomCallback that
+  # imports it from the installed site-packages headroom-ai package.
+  callbacks:
+    - "callbacks.proxy_handler_instance"
+
+  # Cross-provider parameter compatibility (strips unsupported params per provider)
+  drop_params: true
+
+  # Disable verbose startup logging
+  set_verbose: false
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY

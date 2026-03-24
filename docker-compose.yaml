@@ -1,0 +1,63 @@
+services:
+  litellm-headroom:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: litellm-headroom
+    restart: unless-stopped
+    ports:
+      - "4000:4000"
+    env_file:
+      - .env
+    environment:
+      # LiteLLM
+      PORT: "4000"
+
+      # Headroom runtime
+      HEADROOM_LOG_LEVEL: "INFO"
+      HEADROOM_DEFAULT_MODE: "optimize"
+      HEADROOM_STORE_URL: "sqlite:////data/headroom/headroom.db"
+      HEADROOM_STATS_FILE: "/data/headroom/stats.json"
+
+      # Optional: override/teach Headroom about model limits if needed
+      # HEADROOM_MODEL_LIMITS: "/app/headroom-models.json"
+    volumes:
+      - ./litellm_config.yaml:/app/config.yaml:ro
+      - ./callbacks.py:/app/callbacks.py:ro
+      - ./data/headroom:/data/headroom
+    command: ["--config", "/app/config.yaml", "--port", "4000"]
+    healthcheck:
+      # /health requires auth (401); /health/liveliness is unauthenticated (200)
+      # no curl in the image — use Python's stdlib urllib
+      test: ["CMD", "python", "-c",
+             "import urllib.request,sys; r=urllib.request.urlopen('http://localhost:4000/health/liveliness',timeout=5); sys.exit(0 if r.status==200 else 1)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+
+  headroom-stats:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: headroom-stats
+    restart: unless-stopped
+    ports:
+      - "4001:4001"
+    environment:
+      HEADROOM_STATS_FILE: "/data/headroom/stats.json"
+      HEADROOM_STATS_PORT: "4001"
+    volumes:
+      - ./stats_server.py:/app/stats_server.py:ro
+      - ./data/headroom:/data/headroom
+    entrypoint: ["python"]
+    command: ["/app/stats_server.py"]
+    depends_on:
+      - litellm-headroom
+    healthcheck:
+      test: ["CMD", "python", "-c",
+             "import urllib.request,sys; r=urllib.request.urlopen('http://localhost:4001/health',timeout=5); sys.exit(0 if r.status==200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
